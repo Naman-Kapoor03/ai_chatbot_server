@@ -1,0 +1,18 @@
+{
+  "allowedStages": [
+    "vectorSearch",
+    "match",
+    "project",
+    "sort",
+    "limit",
+    "group"
+  ],
+  "allowedFields": {
+    "vectorSearch": ["query", "limit", "filter"],
+    "match": "*",
+    "project": "*",
+    "sort": "*",
+    "limit": "*",
+    "group": "*"
+  }
+}
