@@ -3140,6 +3140,7 @@ FINAL OUTPUT:
         temperature: 0,
         max_tokens: 2048,
         jsonMode: true,
+        useSqlModel: true,
       });
 
       if (!res?.success || typeof res.text !== "string") {

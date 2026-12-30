@@ -55,7 +55,8 @@ export class GroqClient {
 
     if (this.provider === "local") {
       this.apiKey = process.env.LOCAL_LLM_API_KEY || "";
-      this.model = process.env.LOCAL_LLM_MODEL || "qwen2.5:14b-instruct-q4_K_M";
+      this.model = process.env.LOCAL_LLM_MODEL || "qwen2.5:3b-instruct-q4_K_M";
+      this.sqlModel = process.env.LOCAL_SQL_MODEL || this.model;
       this.baseUrl = String(process.env.LOCAL_LLM_BASE_URL || "http://localhost:11434/v1").replace(/\/+$/, "");
       this.client = null;
     } else if (this.provider === "cerebras") {
@@ -86,8 +87,10 @@ export class GroqClient {
         if (this.apiKey) {
           headers.Authorization = `Bearer ${this.apiKey}`;
         }
+        const selectedModel =
+          options.model || (options.useSqlModel ? this.sqlModel : this.model);
         const body = {
-          model: this.model,
+          model: selectedModel,
           messages: [{ role: "user", content: prompt }],
           temperature: options.temperature ?? 0,
           max_tokens: options.max_tokens ?? 1024,
@@ -100,16 +103,22 @@ export class GroqClient {
           headers,
           body: JSON.stringify(body),
         });
-        const data = await res.json();
+        const rawText = await res.text();
+        let data = null;
+        try {
+          data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+          data = null;
+        }
         if (!res.ok) {
           return {
             success: false,
-            error: data?.error?.message || JSON.stringify(data),
+            error: data?.error?.message || rawText || `HTTP ${res.status}`,
           };
         }
         return {
           success: true,
-          text: data.choices?.[0]?.message?.content || "",
+          text: data?.choices?.[0]?.message?.content || "",
         };
       }
 
@@ -151,12 +160,7 @@ export class GroqClient {
         return { success: false, error: lastError };
       }
 
-      if (this.provider === "local") {
-      this.apiKey = process.env.LOCAL_LLM_API_KEY || "";
-      this.model = process.env.LOCAL_LLM_MODEL || "qwen2.5:14b-instruct-q4_K_M";
-      this.baseUrl = String(process.env.LOCAL_LLM_BASE_URL || "http://localhost:11434/v1").replace(/\/+$/, "");
-      this.client = null;
-    } else if (this.provider === "cerebras") {
+      if (this.provider === "cerebras") {
         if (!this.apiKey) {
           return { success: false, error: "CEREBRAS_API_KEY is missing in .env" };
         }
@@ -217,6 +221,50 @@ export class GroqClient {
 
   // Streaming generator
   async *stream(prompt, options = {}) {
+    if (this.provider === "local") {
+      const headers = { "Content-Type": "application/json" };
+      if (this.apiKey) {
+        headers.Authorization = `Bearer ${this.apiKey}`;
+      }
+      const selectedModel =
+        options.model || (options.useSqlModel ? this.sqlModel : this.model);
+      const res = await fetch(`${this.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers,
+        signal: options.signal,
+        body: JSON.stringify({
+          model: selectedModel,
+          messages: [{ role: "user", content: prompt }],
+          temperature: options.temperature ?? 0.2,
+          stream: true,
+        }),
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`Local LLM stream failed with HTTP ${res.status}`);
+      }
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for await (const chunk of res.body) {
+        buffer += decoder.decode(chunk, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith("data:")) continue;
+          const payload = trimmed.slice(5).trim();
+          if (payload === "[DONE]") return;
+          try {
+            const parsed = JSON.parse(payload);
+            const token = parsed.choices?.[0]?.delta?.content;
+            if (token) yield token;
+          } catch {
+            // ignore partial/non-JSON SSE lines
+          }
+        }
+      }
+      return;
+    }
+
     const stream = await this.client.chat.completions.create({
       model: this.model,
       messages: [{ role: "user", content: prompt }],

@@ -257,7 +257,11 @@ ${badSql}
 
 Return ONLY the fixed single PostgreSQL SELECT query (no markdown, no backticks, no semicolon).`;
 
-      const res = await llm.generate(prompt, { temperature: 0, max_tokens: 1500 });
+      const res = await llm.generate(prompt, {
+        temperature: 0,
+        max_tokens: 1500,
+        useSqlModel: true,
+      });
       if (!res?.success || !res?.text?.trim()) return null;
       return res.text
         .trim()
