@@ -43,7 +43,12 @@ const ALLOWED_TABLES = new Set([
   "organization_teamlevel",
   "organization_employeeteamallocation",
   "organization_department",
+  "organization_businessunit",
   "organization_location",
+  "organization_project",
+  "organization_projectallocation",
+  "organization_employeeprojectallocation",
+  "teams_client",
   "attendance",
   "attendance_shift",
   "attendance_leavebalance",
@@ -83,6 +88,7 @@ const RESTRICTED_EMPLOYEE_TABLES = [
   "accounts_employeeteamallocation",
   "Employeeattendanceaddress",
   "organization_employeeteamallocation",
+  "organization_employeeprojectallocation",
   "attendance_leavebalance",
   "attendance_leavebalancehistory",
   "attendance_leaveapplication",
@@ -150,7 +156,7 @@ export function normalizeRole(roleInput = "") {
  * Validate and sanitize an LLM-generated SQL query.
  * Returns { valid: boolean, sql?: string, error?: string }
  */
-export function validateSql(rawSql, user = null) {
+export function validateSql(rawSql, user = null, scope = null, intent = null) {
   if (!rawSql || typeof rawSql !== "string") {
     return { valid: false, error: "Empty SQL query." };
   }
@@ -216,25 +222,66 @@ export function validateSql(rawSql, user = null) {
   }
 
   // Role-based guardrail on employee-scoped tables
-  const role = normalizeRole(user?.role);
+  const role = normalizeRole(extractUserRoleInput(user));
   const empId = getUserEmpId(user);
   const touchesRestricted = RESTRICTED_EMPLOYEE_TABLES.some((tbl) =>
     new RegExp(`\\b${tbl}\\b`, "i").test(sql)
   );
 
-  if (touchesRestricted && role !== "admin") {
-    if (!empId) {
+  if (intent === "employee_directory_contact") {
+    if (
+      /\b(personal_email|emergency_contact_phone|emergency_contact_name|current_address|permanent_address|date_of_birth|salary|ctc|bank_name)\b/i.test(
+        sql
+      )
+    ) {
       return {
         valid: false,
-        error: "Employee ID is required to query employee or team records.",
+        error: "Directory lookup only permits work email and work mobile number.",
       };
     }
-    const empIdRegex = new RegExp(`\\b${Number(empId)}\\b`);
-    if (!empIdRegex.test(sql)) {
-      return {
-        valid: false,
-        error: "Permission guardrail: query must be scoped to your own employee/team ID.",
-      };
+  } else if (touchesRestricted && role !== "admin") {
+    if (scope && Array.isArray(scope.accessibleEmployeeIds) && scope.accessibleEmployeeIds.length > 0) {
+      const allowedSet = new Set(scope.accessibleEmployeeIds.map(Number));
+      const inMatches = [
+        ...sql.matchAll(/\b(?:e\.id|ae\.id|emp\.id|e_scope\.id|[a-z_][a-z0-9_]*\.employee_id)\s+IN\s*\(([^)]+)\)/gi),
+      ].filter((m) => !/\bSELECT\b/i.test(m[1]));
+
+      if (inMatches.length > 0) {
+        const hasUnauthorizedId = inMatches.some((m) => {
+          const usedIds = m[1]
+            .split(",")
+            .map((s) => Number(s.trim()))
+            .filter((n) => Number.isInteger(n) && n > 0);
+          return usedIds.length === 0 || usedIds.some((id) => !allowedSet.has(id));
+        });
+        if (hasUnauthorizedId) {
+          return {
+            valid: false,
+            error: "Permission guardrail: query references employee IDs outside your authorized scope.",
+          };
+        }
+      } else {
+        if (!empId || !new RegExp(`\\b${Number(empId)}\\b`).test(sql)) {
+          return {
+            valid: false,
+            error: "Permission guardrail: query must be scoped to your authorized employee IDs.",
+          };
+        }
+      }
+    } else {
+      if (!empId) {
+        return {
+          valid: false,
+          error: "Employee ID is required to query employee or team records.",
+        };
+      }
+      const empIdRegex = new RegExp(`\\b${Number(empId)}\\b`);
+      if (!empIdRegex.test(sql)) {
+        return {
+          valid: false,
+          error: "Permission guardrail: query must be scoped to your own employee/team ID.",
+        };
+      }
     }
   }
 

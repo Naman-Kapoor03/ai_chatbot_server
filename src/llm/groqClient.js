@@ -53,7 +53,12 @@ export class GroqClient {
   constructor() {
     this.provider = (process.env.LLM_PROVIDER || "groq").toLowerCase();
 
-    if (this.provider === "cerebras") {
+    if (this.provider === "local") {
+      this.apiKey = process.env.LOCAL_LLM_API_KEY || "";
+      this.model = process.env.LOCAL_LLM_MODEL || "qwen2.5:14b-instruct-q4_K_M";
+      this.baseUrl = String(process.env.LOCAL_LLM_BASE_URL || "http://localhost:11434/v1").replace(/\/+$/, "");
+      this.client = null;
+    } else if (this.provider === "cerebras") {
       this.apiKey = process.env.CEREBRAS_API_KEY;
       this.model = process.env.CEREBRAS_MODEL || "gpt-oss-120b";
       this.baseUrl = "https://api.cerebras.ai/v1";
@@ -73,22 +78,26 @@ export class GroqClient {
   // Normal non-streaming generate
   async generate(prompt, options = {}) {
     try {
-      if (this.provider === "gemini") {
-        if (!this.apiKey) {
-          return { success: false, error: "GEMINI_API_KEY is missing in .env" };
+      if (this.provider === "local") {
+        if (!this.baseUrl) {
+          return { success: false, error: "LOCAL_LLM_BASE_URL is missing in .env" };
         }
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+        const headers = { "Content-Type": "application/json" };
+        if (this.apiKey) {
+          headers.Authorization = `Bearer ${this.apiKey}`;
+        }
         const body = {
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: options.temperature ?? 0,
-            maxOutputTokens: options.max_tokens ?? 1024,
-            ...(options.jsonMode ? { responseMimeType: "application/json" } : {}),
-          },
+          model: this.model,
+          messages: [{ role: "user", content: prompt }],
+          temperature: options.temperature ?? 0,
+          max_tokens: options.max_tokens ?? 1024,
         };
-        const res = await fetch(url, {
+        if (options.jsonMode) {
+          body.response_format = { type: "json_object" };
+        }
+        const res = await fetch(`${this.baseUrl}/chat/completions`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify(body),
         });
         const data = await res.json();
@@ -98,14 +107,56 @@ export class GroqClient {
             error: data?.error?.message || JSON.stringify(data),
           };
         }
-        const text =
-          data?.candidates?.[0]?.content?.parts
-            ?.map((p) => p?.text || "")
-            .join("") || "";
-        return { success: true, text };
+        return {
+          success: true,
+          text: data.choices?.[0]?.message?.content || "",
+        };
       }
 
-      if (this.provider === "cerebras") {
+      if (this.provider === "gemini") {
+        if (!this.apiKey) {
+          return { success: false, error: "GEMINI_API_KEY is missing in .env" };
+        }
+        const body = {
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: options.temperature ?? 0,
+            maxOutputTokens: options.max_tokens ?? 1024,
+            ...(options.jsonMode ? { responseMimeType: "application/json" } : {}),
+          },
+        };
+
+        let lastError = "Unable to reach Gemini.";
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          });
+          const data = await res.json();
+          if (res.ok) {
+            const text =
+              data?.candidates?.[0]?.content?.parts
+                ?.map((p) => p?.text || "")
+                .join("") || "";
+            return { success: true, text };
+          }
+          lastError = data?.error?.message || JSON.stringify(data);
+          const isTransient = res.status === 503 || res.status === 429 || /high demand|temporarily|unavailable/i.test(lastError);
+          if (!isTransient || attempt === 2) break;
+          await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+        }
+
+        return { success: false, error: lastError };
+      }
+
+      if (this.provider === "local") {
+      this.apiKey = process.env.LOCAL_LLM_API_KEY || "";
+      this.model = process.env.LOCAL_LLM_MODEL || "qwen2.5:14b-instruct-q4_K_M";
+      this.baseUrl = String(process.env.LOCAL_LLM_BASE_URL || "http://localhost:11434/v1").replace(/\/+$/, "");
+      this.client = null;
+    } else if (this.provider === "cerebras") {
         if (!this.apiKey) {
           return { success: false, error: "CEREBRAS_API_KEY is missing in .env" };
         }
@@ -139,11 +190,15 @@ export class GroqClient {
         };
       }
 
+      const requestedMaxTokens = options.max_tokens ?? 1024;
+      const effectiveMaxTokens = this.model?.includes("gpt-oss")
+        ? Math.max(requestedMaxTokens, 512)
+        : requestedMaxTokens;
       const payload = {
         model: this.model,
         messages: [{ role: "user", content: prompt }],
         temperature: options.temperature ?? 0,
-        max_tokens: options.max_tokens ?? 1024,
+        max_tokens: effectiveMaxTokens,
       };
       if (options.jsonMode) {
         payload.response_format = { type: "json_object" };

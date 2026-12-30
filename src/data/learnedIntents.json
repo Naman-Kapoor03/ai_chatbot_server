@@ -1,0 +1,17 @@
+{
+  "hey who came late <DATE>": {
+    "intent": "team_attendance_presence",
+    "hits": 1,
+    "updatedAt": "2026-12-29T10:50:18.019Z"
+  },
+  "who came late <DATE>": {
+    "intent": "team_attendance_presence",
+    "hits": 2,
+    "updatedAt": "2026-12-29T10:52:09.752Z"
+  },
+  "meri attendance batoo": {
+    "intent": "attendance_history",
+    "hits": 2,
+    "updatedAt": "2026-12-29T11:00:00.099Z"
+  }
+}

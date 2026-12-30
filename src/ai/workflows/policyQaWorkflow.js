@@ -1,6 +1,10 @@
 // src/ai/workflows/policyQaWorkflow.js
 import { index as pineconeIndex } from "../../config/pinecone.js";
 import HFEmbeddings from "../embeddings/hfEmbeddings.js";
+import {
+  getCachedPolicyAnswer,
+  setCachedPolicyAnswer,
+} from "../sql/intentCacheStore.js";
 
 const POLICY_NAMESPACE = process.env.PINECONE_POLICY_NAMESPACE || "hr-policies";
 const TOP_K = 4;
@@ -345,6 +349,21 @@ export default class PolicyQaWorkflow {
     }
 
     try {
+      const cached = getCachedPolicyAnswer(query);
+      if (cached) {
+        return {
+          success: true,
+          sessionId: session.sessionId,
+          workflow: "policy_qa",
+          step: "answered",
+          message: cached.message,
+          sources: cached.sources || [],
+          options: [],
+          pendingApiAction: null,
+          completed: true,
+        };
+      }
+
       const embeddings = this.getEmbeddings();
       const expandedForSearch = expandPolicyQueryForEmbedding(query);
       const queryVector = await embeddings.embedQuery(expandedForSearch);
@@ -415,8 +434,9 @@ export default class PolicyQaWorkflow {
       }
 
       const answer = llmRes.text.trim();
-
       const sources = [...new Set(matches.map((m) => m.metadata?.source).filter(Boolean))];
+
+      setCachedPolicyAnswer(query, { message: answer, sources });
 
       return {
         success: true,

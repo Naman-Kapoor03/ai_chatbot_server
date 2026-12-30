@@ -717,14 +717,18 @@ export const TABLE_SCHEMAS = {
   },
 
   organization_team: {
-    description: "Teams and their default manager",
+    description: "Teams, default manager, team_type ('CBU' or 'DU'), geofence radius, and linked client",
     columns: [
       "id (bigint PK)",
-      "name (varchar)",
-      "department_id (bigint)",
-      "default_manager_id (bigint FK -> accounts_employee.id)",
+      "name (varchar(255))",
+      "department_id (bigint FK -> organization_department.id)",
+      "default_manager_id (bigint FK -> accounts_employee.id, nullable)",
       "is_active (boolean)",
-      "team_type (varchar)",
+      "team_type (varchar(10))",
+      "radius (varchar(100), nullable)",
+      "client_name_id (bigint FK -> teams_client.id, nullable)",
+      "created_at (timestamptz)",
+      "updated_at (timestamptz)",
     ],
   },
 
@@ -742,31 +746,132 @@ export const TABLE_SCHEMAS = {
   },
 
   accounts_employeeteamallocation: {
-    description: "Maps employees to teams, shifts, and levels",
+    description: "Employee team allocation, hierarchy level, shift, allocation percentage (<= 100%), and primary manager flag",
     columns: [
       "id (bigint PK)",
       "employee_id (bigint FK -> accounts_employee.id)",
       "team_id (bigint FK -> organization_team.id)",
-      "shift_id (bigint FK -> attendance_shift.id)",
-      "level_id (bigint FK -> organization_teamlevel.id)",
+      "level_id (bigint FK -> organization_teamlevel.id, nullable)",
+      "shift_id (bigint FK -> attendance_shift.id, nullable)",
+      "allocation_percentage (decimal(5,2))",
+      "start_date (date, nullable)",
+      "end_date (date, nullable)",
       "is_primary (boolean)",
+      "is_auto_assigned_manager (boolean)",
+      "created_at (timestamptz)",
+      "updated_at (timestamptz)",
     ],
   },
 
   organization_teamlevel: {
-    description: "Levels inside a team and default timesheet approver",
+    description: "Hierarchy levels inside a team (L0, L1, L2, etc.) and default timesheet approver",
     columns: [
       "id (bigint PK)",
-      "name (varchar)",
-      "\"order\" (integer)",
       "team_id (bigint FK -> organization_team.id)",
-      "default_timesheet_approver_id (bigint FK -> accounts_employee.id)",
+      "code (varchar(20))",
+      "name (varchar(100))",
+      "\"order\" (integer)",
+      "default_timesheet_approver_id (bigint FK -> accounts_employee.id, nullable)",
+      "created_at (timestamptz)",
+      "updated_at (timestamptz)",
+    ],
+  },
+
+  teams_client: {
+    description: "Client master records linked to teams",
+    columns: [
+      "id (bigint PK)",
+      "name (varchar(100))",
+      "client_code (varchar(100))",
     ],
   },
 
   organization_department: {
-    description: "Departments",
-    columns: ["id (bigint PK)", "name (varchar)", "code (varchar)"],
+    description: "Departments under business units",
+    columns: [
+      "id (bigint PK)",
+      "name (varchar(255))",
+      "code (varchar(50))",
+      "business_unit_id (bigint FK -> organization_businessunit.id)",
+      "created_at (timestamptz)",
+      "updated_at (timestamptz)",
+    ],
+  },
+
+  organization_businessunit: {
+    description: "Business units in the organization",
+    columns: [
+      "id (bigint PK)",
+      "name (varchar(255))",
+      "code (varchar(50) UNIQUE)",
+      "created_at (timestamptz)",
+      "updated_at (timestamptz)",
+    ],
+  },
+
+  organization_location: {
+    description: "Office and branch locations",
+    columns: [
+      "id (bigint PK)",
+      "name (varchar(255))",
+      "code (varchar(50) UNIQUE)",
+      "address (text, nullable)",
+      "city (varchar(100), nullable)",
+      "state (varchar(100), nullable)",
+      "country (varchar(100), nullable)",
+      "is_active (boolean)",
+      "created_at (timestamptz)",
+      "updated_at (timestamptz)",
+    ],
+  },
+
+  organization_project: {
+    description: "Projects master. Status values: 'planning', 'active', 'on_hold', 'completed', 'cancelled'. Note exact column spelling: clinet_name.",
+    columns: [
+      "id (bigint PK)",
+      "name (varchar(255))",
+      "project_code (varchar(50) UNIQUE)",
+      "code (varchar(50) UNIQUE)",
+      "description (text, nullable)",
+      "clinet_name (varchar(255), nullable)",
+      "start_date (date, nullable)",
+      "end_date (date, nullable)",
+      "status (varchar(50), nullable)",
+      "is_active (boolean)",
+      "created_at (timestamptz)",
+      "updated_at (timestamptz)",
+    ],
+  },
+
+  organization_projectallocation: {
+    description: "Team-level project allocations. Note mixed-case column: \"Project_id\" must be double-quoted in PostgreSQL.",
+    columns: [
+      "id (bigint PK)",
+      "\"Project_id\" (bigint FK -> organization_project.id)",
+      "team_id (bigint FK -> organization_team.id)",
+      "allocation_percentage (decimal(5,2))",
+      "start_date (date, nullable)",
+      "end_date (date, nullable)",
+      "is_active (boolean)",
+      "created_at (timestamptz)",
+      "updated_at (timestamptz)",
+    ],
+  },
+
+  organization_employeeprojectallocation: {
+    description: "Employee-level project allocations with allocation percentage (0-100)",
+    columns: [
+      "id (bigint PK)",
+      "employee_id (bigint FK -> accounts_employee.id)",
+      "project_id (bigint FK -> organization_project.id)",
+      "team_id (bigint FK -> organization_team.id, nullable)",
+      "allocation_percentage (decimal(5,2))",
+      "start_date (date, nullable)",
+      "end_date (date, nullable)",
+      "is_active (boolean)",
+      "created_at (timestamptz)",
+      "updated_at (timestamptz)",
+    ],
   },
 };
 
@@ -775,12 +880,24 @@ const MANAGER_SCOPE_TABLES = Object.freeze([
     "accounts_user",
     "organization_team",
     "organization_employeeteamallocation",
+    "accounts_employeeteamallocation",
 ]);
 
-const withManagerScope = (tables) =>
-    Object.freeze([...new Set([...tables, ...MANAGER_SCOPE_TABLES])]);
+export const withManagerScope = (tables = []) => {
+    if (!Array.isArray(tables)) {
+        throw new TypeError("withManagerScope expects an array of table names.");
+    }
+
+    return Object.freeze([
+        ...new Set([
+            ...tables,
+            ...MANAGER_SCOPE_TABLES,
+        ]),
+    ]);
+};
 
 export const INTENT_TABLE_MAP = Object.freeze({
+
     // Timesheets
     pending_timesheets: withManagerScope([
         "weekly_timesheet",
@@ -803,6 +920,7 @@ export const INTENT_TABLE_MAP = Object.freeze({
     team_attendance_presence: withManagerScope([
         "attendance",
         "attendance_keka",
+        "attendance_shift",
         "attendance_exceptions",
         "attendance_exception_logs",
     ]),
@@ -810,6 +928,7 @@ export const INTENT_TABLE_MAP = Object.freeze({
     attendance_history: withManagerScope([
         "attendance",
         "attendance_keka",
+        "attendance_shift",
     ]),
 
     attendance_regularization: withManagerScope([
@@ -834,6 +953,8 @@ export const INTENT_TABLE_MAP = Object.freeze({
         "attendance_exceptions",
         "attendance_exception_logs",
         "attendance_attendanceregularization",
+        "attendance_keka",
+        "attendance_shift",
     ]),
 
     attendance_exception_config: Object.freeze([
@@ -854,6 +975,7 @@ export const INTENT_TABLE_MAP = Object.freeze({
 
     leave_history: withManagerScope([
         "attendance_leaveapplication",
+        "attendance_leavetype",
         "attendance_leavelog",
         "attendance_leavebalancehistory",
     ]),
@@ -868,7 +990,7 @@ export const INTENT_TABLE_MAP = Object.freeze({
         "attendance_leavetype",
     ]),
 
-    // Work from home
+    // Work From Home
     pending_wfh: withManagerScope([
         "wfh_application",
     ]),
@@ -891,7 +1013,7 @@ export const INTENT_TABLE_MAP = Object.freeze({
         "attendance_holiday",
     ]),
 
-    // Shift and roster
+    // Shift and Roster
     team_roster: withManagerScope([
         "roster_schedule",
         "roster_detail",
@@ -934,8 +1056,27 @@ export const INTENT_TABLE_MAP = Object.freeze({
         "roster_shift_requirement",
     ]),
 
-    work_pattern: Object.freeze([
+    work_pattern: withManagerScope([
         "roster_work_pattern",
+        "roster_employee_shift_config",
+        "roster_configuration",
+        "attendance_shift",
+        "attendance_keka",
+        "attendance",
+        "attendance_attendanceregularization",
+        "attendance_exceptions",
+        "attendance_lateclockinnotification",
+        "missing_start_time_notification_log",
+        "attendance_dailyshiftremindernotification",
+        "weekly_timesheet",
+        "timesheet_entry",
+        "attendance_leaveapplication",
+        "attendance_leavebalancehistory",
+        "wfh_application",
+        "compoff_application",
+        "roster_detail",
+        "roster_shift_swap_request",
+        "employee_shift_history",
     ]),
 
     // Notifications
@@ -946,12 +1087,52 @@ export const INTENT_TABLE_MAP = Object.freeze({
         "attendance_dailyshiftremindernotification",
     ]),
 
-    // Employee
-    employee_details: withManagerScope([
+    // Employee Directory
+    employee_directory_contact: Object.freeze([
         "accounts_employee",
+        "accounts_user",
     ]),
 
-    // Combined pending actions
+    // Employee Master / Profile
+    employee_details: withManagerScope([
+        "accounts_employee",
+        "organization_teamlevel",
+        "organization_department",
+        "organization_businessunit",
+        "organization_location",
+    ]),
+
+    // Projects, Clients, Team Hierarchy and Organization
+    project_details: withManagerScope([
+        "organization_project",
+        "organization_projectallocation",
+        "organization_employeeprojectallocation",
+        "teams_client",
+    ]),
+
+    employee_project_allocation: withManagerScope([
+        "organization_employeeprojectallocation",
+        "organization_project",
+        "accounts_employeeteamallocation",
+    ]),
+
+    team_hierarchy: withManagerScope([
+        "accounts_employeeteamallocation",
+        "organization_teamlevel",
+        "teams_client",
+        "organization_department",
+        "organization_businessunit",
+        "organization_location",
+    ]),
+
+    organization_structure: Object.freeze([
+        "organization_department",
+        "organization_businessunit",
+        "organization_location",
+        "teams_client",
+    ]),
+
+    // Combined Pending Actions
     pending_all: withManagerScope([
         "attendance_leaveapplication",
         "attendance_leavelog",
@@ -967,11 +1148,12 @@ export const INTENT_TABLE_MAP = Object.freeze({
         "roster_shift_swap_request",
     ]),
 
-    // Guard intents
+    // Guard Intents
     mutation_attempt: Object.freeze([]),
-    out_of_scope: Object.freeze([]),
-});
 
+    out_of_scope: Object.freeze([]),
+
+});
 export function formatSelectedSchemas(tableNames = []) {
   return tableNames
     .filter((name) => TABLE_SCHEMAS[name])
