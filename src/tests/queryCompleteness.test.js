@@ -403,22 +403,12 @@ test("8. 'How long has Priya been following this pattern?' checks analytical cla
 });
 
 test("9. Follow-up using pronouns ('she', 'her', 'this') resolves from conversation history", async () => {
-  let completenessPrompt = "";
+  let sqlPrompt = "";
   const llm = createScriptedLLM({
     stage1Intent: "attendance_history",
     stage1Tables: ["attendance_keka", "accounts_employee"],
-    completenessResponse: (prompt) => {
-      completenessPrompt = prompt;
-      return {
-        status: "READY",
-        intent: "attendance_history",
-        confidence: 0.94,
-        resolved_parameters: { employee_name: "Priya Sharma", date_range: "yesterday" },
-        missing_parameters: [],
-        clarification_question: null,
-        context_used: ["pronoun_resolution: she -> Priya"],
-        reason: "Resolved pronoun from prior turn.",
-      };
+    onSqlCalled: (prompt) => {
+      sqlPrompt = prompt;
     },
     sqlResponse:
       "SELECT ak.employeename, ak.logtime FROM attendance_keka ak WHERE ak.employee_id IN (10) LIMIT 10",
@@ -437,7 +427,7 @@ test("9. Follow-up using pronouns ('she', 'her', 'this') resolves from conversat
   });
 
   assert.equal(res2.step, "answered");
-  assert.match(completenessPrompt, /Priya/i);
+  assert.match(sqlPrompt, /Priya/i);
 });
 
 test("10. User responds to a pending clarification -> merges response with original query and clears pending state", async () => {

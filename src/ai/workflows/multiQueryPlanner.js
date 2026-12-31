@@ -122,8 +122,12 @@ export default class MultiQueryPlanner {
             id: String(q.id || `q${idx + 1}`),
             question: String(q.question || decomposed.clauses[idx]?.rawClause || message).trim(),
             intent: String(q.intent || "").trim(),
-            employee: q.employee ?? decomposed.clauses[idx]?.employee ?? null,
-            dateRange: q.dateRange ?? decomposed.clauses[idx]?.dateRange ?? null,
+            employee: Object.prototype.hasOwnProperty.call(q, "employee")
+              ? (q.employee || null)
+              : (decomposed.clauses[idx]?.employee ?? null),
+            dateRange: Object.prototype.hasOwnProperty.call(q, "dateRange")
+              ? (q.dateRange || null)
+              : (decomposed.clauses[idx]?.dateRange ?? null),
             requestedMetrics: Array.isArray(q.requestedMetrics)
               ? q.requestedMetrics.map((m) => String(m).trim()).filter(Boolean)
               : [],

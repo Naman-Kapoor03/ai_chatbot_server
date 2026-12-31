@@ -284,6 +284,62 @@ export function validateCompletenessResponse(
   };
 }
 
+const DETERMINISTIC_DATE_RE =
+  /\b(today|yesterday|tomorrow|aaj|kal|parso|day before yesterday|this week|last week|this month|last month|past\s+(?:few|\d+|two|three|four|five|six|seven|ten|fifteen|thirty)\s+(?:days?|weeks?|months?)|last\s+(?:few|\d+|two|three|four|five|six|seven|ten|fifteen|thirty)\s+(?:days?|weeks?|months?)|\d{4}-\d{2}-\d{2}|\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|january|feb|february|mar|march|apr|april|may|jun|june|jul|july|aug|august|sep|sept|september|oct|october|nov|november|dec|december)|(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{4}|(?:in|for|of)\s+(?:january|february|march|april|may|june|july|august|september|october|november|december)|from\s+.+?\s+to\s+.+?)\b/i;
+
+function resolveParametersDeterministically({
+  query = "",
+  spec = {},
+  scope = null,
+  resolvedEntities = null,
+} = {}) {
+  const resolved = {};
+  const q = String(query || "").trim();
+  const lower = q.toLowerCase();
+
+  // 1. Resolve target_scope
+  if (scope?.employeeMap) {
+    const matches = findAuthorizedEmployeeMatches(q, scope).filter((m) => !m.ambiguous);
+    if (matches.length === 1) {
+      resolved.employee_name = matches[0].name;
+      resolved.target_scope = matches[0].name;
+    } else if (matches.length > 1) {
+      resolved.employee_names = matches.map((m) => m.name);
+      resolved.target_scope = matches.map((m) => m.name).join(", ");
+    }
+  }
+
+  if (!resolved.target_scope && spec.allowTeamWide && /\b(my team|team|all employees?|everyone|sabhi)\b/i.test(lower)) {
+    resolved.target_scope = "team";
+  }
+  if (!resolved.target_scope && spec.supportsSelfResolution && /\b(my|me|mera|meri|mujhe|i)\b/i.test(lower)) {
+    resolved.target_scope = "self";
+  }
+  if (!resolved.target_scope && (resolvedEntities?.employee_name || resolvedEntities?.target_scope)) {
+    if (resolvedEntities.employee_name) resolved.employee_name = resolvedEntities.employee_name;
+    resolved.target_scope = resolvedEntities.target_scope || resolvedEntities.employee_name;
+  }
+
+  // 2. Resolve date_range
+  const dateMatch = q.match(DETERMINISTIC_DATE_RE);
+  if (dateMatch) {
+    resolved.date_range = dateMatch[0].replace(/^(?:in|for|of)\s+/i, "").trim();
+  } else if (resolvedEntities?.date_range) {
+    resolved.date_range = resolvedEntities.date_range;
+  } else if (spec.defaults?.date_range) {
+    resolved.date_range = spec.defaults.date_range;
+  }
+
+  const missing = (spec.required || []).filter((req) => {
+    if (req === "target_scope") {
+      return !resolved.target_scope && !resolved.employee_name;
+    }
+    return !resolved[req];
+  });
+
+  return { resolved, missing };
+}
+
 export default class QueryCompletenessChecker {
   constructor(llmClient = null, options = {}) {
     this.llm = llmClient || new GroqLLMClient();
@@ -384,6 +440,29 @@ export default class QueryCompletenessChecker {
       }
     }
 
+    // 2b. Deterministic fast-path: if all mandatory parameters are already satisfied
+    // (e.g. "tell me naman's yesterday attendance logs" has both Naman + yesterday),
+    // skip the 3B LLM completeness call so small models don't falsely ask for already-provided params.
+    const det = resolveParametersDeterministically({
+      query: queryToAnalyze,
+      spec,
+      scope,
+      resolvedEntities,
+    });
+
+    if (det.missing.length === 0 && !spec.requiresAnalyticalClarity) {
+      return {
+        status: "READY",
+        intent,
+        confidence: 0.96,
+        resolved_parameters: det.resolved,
+        missing_parameters: [],
+        clarification_question: null,
+        context_used: resolvedEntities ? ["resolved_entities"] : [],
+        reason: "All mandatory parameters resolved deterministically.",
+      };
+    }
+
     // 3. Build LLM evaluation prompt
     const safeUserContext = user
       ? {
@@ -435,9 +514,31 @@ export default class QueryCompletenessChecker {
         };
       }
 
-      return validateCompletenessResponse(llmRes.text, intent, {
+      const validated = validateCompletenessResponse(llmRes.text, intent, {
         confidenceThreshold: this.confidenceThreshold,
       });
+
+      // Merge deterministic resolutions so 3B model cannot mark already-present params as missing
+      if (!validated.invalidResponse) {
+        validated.resolved_parameters = {
+          ...det.resolved,
+          ...(validated.resolved_parameters || {}),
+        };
+        if (Array.isArray(validated.missing_parameters) && validated.missing_parameters.length > 0) {
+          validated.missing_parameters = validated.missing_parameters.filter((p) => {
+            if (p === "target_scope") {
+              return !validated.resolved_parameters.target_scope && !validated.resolved_parameters.employee_name;
+            }
+            return !validated.resolved_parameters[p];
+          });
+          if (validated.missing_parameters.length === 0 && validated.status === "NEEDS_CLARIFICATION") {
+            validated.status = "READY";
+            validated.clarification_question = null;
+          }
+        }
+      }
+
+      return validated;
     } catch (err) {
       return {
         status: "INSUFFICIENT_CONTEXT",

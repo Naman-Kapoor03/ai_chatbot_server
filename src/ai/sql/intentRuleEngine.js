@@ -457,6 +457,36 @@ export const INTENT_RULES = Object.freeze([
     domain: "pattern",
     pattern: /\b(work pattern|working pattern|weekly work pattern|same pattern|this pattern|break pattern|punch pattern|attendance pattern|following\s+(?:the\s+)?(?:same|this)\s+pattern)\b/,
   },
+  {
+    id: "dom_attendance_out_together",
+    intent: "attendance_history",
+    category: RULE_CATEGORIES.EXACT_FAST_PATH,
+    specificity: "high",
+    confidence: 0.94,
+    directMatch: true,
+    domain: "attendance",
+    pattern: /\b(out together|outside together|in office together)\b/,
+  },
+  {
+    id: "dom_attendance_outside_metrics",
+    intent: "attendance_history",
+    category: RULE_CATEGORIES.DOMAIN_CANDIDATE,
+    specificity: "medium",
+    confidence: 0.86,
+    directMatch: false,
+    domain: "attendance",
+    pattern: /\b(outside office|overlapping|break hours|outside minutes|gross hours|effective hours)\b/,
+  },
+  {
+    id: "dom_attendance_late_early",
+    intent: "team_attendance_presence",
+    category: RULE_CATEGORIES.EXACT_FAST_PATH,
+    specificity: "high",
+    confidence: 0.93,
+    directMatch: true,
+    domain: "attendance",
+    pattern: /\b(who was late(?: today)?|who came late(?: today)?|who is late(?: today)?|late today|who was early(?: today)?|early today|came early)\b/,
+  },
 
   // Employee Directory & Profile domain
   {

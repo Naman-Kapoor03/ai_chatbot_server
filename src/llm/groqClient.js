@@ -49,15 +49,40 @@
 // src/llm/groqClient.js
 import Groq from "groq-sdk";
 
+// Lightweight semaphore to serialize local GPU LLM requests by default (12 GB VRAM safe)
+const LOCAL_CONCURRENCY = Math.max(1, Number(process.env.LOCAL_LLM_CONCURRENCY || 1));
+let localActiveCount = 0;
+const localWaitQueue = [];
+
+async function withLocalGpuSlot(fn) {
+  if (localActiveCount >= LOCAL_CONCURRENCY) {
+    await new Promise((resolve) => localWaitQueue.push(resolve));
+  }
+  localActiveCount += 1;
+  try {
+    return await fn();
+  } finally {
+    localActiveCount -= 1;
+    const next = localWaitQueue.shift();
+    if (next) next();
+  }
+}
+
 export class GroqClient {
   constructor() {
     this.provider = (process.env.LLM_PROVIDER || "groq").toLowerCase();
 
     if (this.provider === "local") {
       this.apiKey = process.env.LOCAL_LLM_API_KEY || "";
-      this.model = process.env.LOCAL_LLM_MODEL || "qwen2.5:3b-instruct-q4_K_M";
+      this.model =
+        process.env.LOCAL_INTENT_MODEL ||
+        process.env.LOCAL_LLM_MODEL ||
+        "qwen2.5:3b-instruct-q4_K_M";
       this.sqlModel = process.env.LOCAL_SQL_MODEL || this.model;
-      this.baseUrl = String(process.env.LOCAL_LLM_BASE_URL || "http://localhost:11434/v1").replace(/\/+$/, "");
+      this.localTimeoutMs = Number(process.env.LOCAL_LLM_TIMEOUT_MS || 60000);
+      this.sqlTimeoutMs = Number(process.env.LOCAL_SQL_TIMEOUT_MS || 90000);
+      const rawBase = String(process.env.LOCAL_LLM_BASE_URL || "http://localhost:11434/v1").replace(/\/+$/, "");
+      this.baseUrl = rawBase.endsWith("/v1") ? rawBase : `${rawBase}/v1`;
       this.client = null;
     } else if (this.provider === "cerebras") {
       this.apiKey = process.env.CEREBRAS_API_KEY;
@@ -83,43 +108,65 @@ export class GroqClient {
         if (!this.baseUrl) {
           return { success: false, error: "LOCAL_LLM_BASE_URL is missing in .env" };
         }
+        const isSqlTask = Boolean(options.useSqlModel);
+        const selectedModel =
+          options.model || (isSqlTask ? this.sqlModel : this.model);
+        const timeoutMs = Number(
+          options.timeoutMs || (isSqlTask ? this.sqlTimeoutMs : this.localTimeoutMs)
+        );
         const headers = { "Content-Type": "application/json" };
         if (this.apiKey) {
           headers.Authorization = `Bearer ${this.apiKey}`;
         }
-        const selectedModel =
-          options.model || (options.useSqlModel ? this.sqlModel : this.model);
         const body = {
           model: selectedModel,
           messages: [{ role: "user", content: prompt }],
           temperature: options.temperature ?? 0,
-          max_tokens: options.max_tokens ?? 1024,
+          max_tokens: options.max_tokens ?? (isSqlTask ? 2500 : 1024),
         };
         if (options.jsonMode) {
           body.response_format = { type: "json_object" };
         }
-        const res = await fetch(`${this.baseUrl}/chat/completions`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify(body),
-        });
-        const rawText = await res.text();
-        let data = null;
-        try {
-          data = rawText ? JSON.parse(rawText) : null;
-        } catch {
-          data = null;
-        }
-        if (!res.ok) {
+
+        return await withLocalGpuSlot(async () => {
+          const startedAt = Date.now();
+          const res = await fetch(`${this.baseUrl}/chat/completions`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(body),
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          const rawText = await res.text();
+          let data = null;
+          try {
+            data = rawText ? JSON.parse(rawText) : null;
+          } catch {
+            data = null;
+          }
+          const durationMs = Date.now() - startedAt;
+          if (!res.ok) {
+            console.warn("[LocalLLM]", {
+              role: isSqlTask ? "sql" : "chat",
+              model: selectedModel,
+              ms: durationMs,
+              status: res.status,
+            });
+            return {
+              success: false,
+              error: data?.error?.message || rawText || `HTTP ${res.status}`,
+            };
+          }
+          console.log("[LocalLLM]", {
+            role: isSqlTask ? "sql" : "chat",
+            model: selectedModel,
+            ms: durationMs,
+            ok: true,
+          });
           return {
-            success: false,
-            error: data?.error?.message || rawText || `HTTP ${res.status}`,
+            success: true,
+            text: data?.choices?.[0]?.message?.content || "",
           };
-        }
-        return {
-          success: true,
-          text: data?.choices?.[0]?.message?.content || "",
-        };
+        });
       }
 
       if (this.provider === "gemini") {

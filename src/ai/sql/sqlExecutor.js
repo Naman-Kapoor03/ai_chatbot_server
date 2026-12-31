@@ -245,9 +245,11 @@ export default class SqlExecutor {
       const schemaContext = allowedTables.length > 0
         ? `\nAllowed Tables & Columns:\n${formatSelectedSchemas(allowedTables)}\n`
         : "";
-      const prompt = `Fix the PostgreSQL error in this read-only SELECT query WITHOUT changing any table, filter, WHERE scope, or LIMIT.
+      const prompt = `Fix the PostgreSQL error in this read-only SELECT query WITHOUT weakening any WHERE scope or removing LIMIT.
 If a window function (LEAD/ROW_NUMBER/OVER) is mixed with GROUP BY, move the window function into an ungrouped CTE first and do GROUP BY in the outer query.
 If a column like id is ambiguous, qualify it with its table/CTE alias.
+If e.full_name or e.email fails, JOIN accounts_user u ON u.id = e.user_id and use u.full_name / u.email (full_name is on accounts_user, NOT accounts_employee).
+If lb.transaction_date fails on attendance_leavebalance, remove the transaction_date filter because attendance_leavebalance stores current balances and has NO transaction_date column.
 If a column does not exist (e.g. leave_leave_type_id), replace it with the exact matching column name from Allowed Tables & Columns (e.g. leave_type_id).
 ${schemaContext}
 PostgreSQL Error: ${pgError}
